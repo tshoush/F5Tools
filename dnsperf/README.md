@@ -26,6 +26,12 @@ Run:
 
 The script prompts for all major settings and shows defaults. Press Enter to keep defaults, or type a new value.
 
+During execution you now get:
+
+- A live per-run progress bar (time elapsed vs step duration).
+- Optional live dnsperf interval/output lines (useful when `-S` is enabled).
+- End-of-run summary lines with sent/lost/loss/latency metrics.
+
 ## Non-Interactive Example
 
 ```bash
@@ -37,6 +43,8 @@ python3 dnsperf/run_ramp.py \
   --qps-step 2000 \
   --qps-max 60000 \
   --step-seconds 60 \
+  --stats-interval 5 \
+  --stream-dnsperf \
   --clients 12 \
   --threads 6 \
   --outstanding 50000 \

@@ -88,7 +88,9 @@ threads="$(prompt_default "Threads (-T)" "2")"
 outstanding="$(prompt_default "Outstanding queries (-q)" "20000")"
 timeout="$(prompt_default "Per-query timeout seconds (-t)" "3")"
 stats_interval="$(prompt_default "Stats interval seconds (-S, 0 to disable)" "0")"
+stream_dnsperf="$(prompt_yes_no "Stream dnsperf interval/output lines live" "false")"
 latency_histogram="$(prompt_yes_no "Enable latency histogram for p50/p95" "true")"
+show_progress="$(prompt_yes_no "Show live progress bar" "true")"
 pause_seconds="$(prompt_default "Pause between runs (seconds)" "2")"
 seed="$(prompt_default "Shuffle seed" "42")"
 stop_loss_pct="$(prompt_default "Stop if loss %% exceeds" "2.0")"
@@ -144,6 +146,14 @@ fi
 
 if [[ "$latency_histogram" == "true" ]]; then
   cmd+=(--latency-histogram)
+fi
+
+if [[ "$stream_dnsperf" == "true" ]]; then
+  cmd+=(--stream-dnsperf)
+fi
+
+if [[ "$show_progress" != "true" ]]; then
+  cmd+=(--no-progress)
 fi
 
 if [[ "${#extra_args[@]}" -gt 0 ]]; then

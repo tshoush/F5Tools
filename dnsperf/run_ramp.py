@@ -17,6 +17,7 @@ import csv
 import json
 import random
 import re
+import selectors
 import shutil
 import subprocess
 import time
@@ -90,9 +91,27 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--timeout", type=int, default=3, help="dnsperf -t")
     parser.add_argument("--stats-interval", type=int, default=0, help="dnsperf -S value, 0 disables.")
     parser.add_argument(
+        "--stream-dnsperf",
+        action="store_true",
+        help="Stream dnsperf interval/output lines while each run executes.",
+    )
+    parser.add_argument(
         "--latency-histogram",
         action="store_true",
         help="Add -O latency-histogram and compute p50/p95 from bins when available.",
+    )
+    parser.add_argument(
+        "--show-progress",
+        dest="show_progress",
+        action="store_true",
+        default=True,
+        help="Render a live progress bar for each run (default: on).",
+    )
+    parser.add_argument(
+        "--no-progress",
+        dest="show_progress",
+        action="store_false",
+        help="Disable the live progress bar.",
     )
     parser.add_argument("--pause-seconds", type=float, default=2.0, help="Pause between runs.")
     parser.add_argument("--seed", type=int, default=42, help="Random seed for shuffling.")
@@ -234,6 +253,33 @@ def ms(value: float | None) -> float | None:
     return None if value is None else value * 1000.0
 
 
+def clear_progress_line() -> None:
+    print("\r" + (" " * 160) + "\r", end="", flush=True)
+
+
+def render_progress_line(
+    *,
+    elapsed: float,
+    target_seconds: int,
+    run_index: int,
+    total_runs: int,
+    qps_target: int,
+    query_file: str,
+) -> None:
+    if target_seconds > 0:
+        ratio = min(1.0, max(0.0, elapsed / target_seconds))
+    else:
+        ratio = 0.0
+    width = 24
+    filled = int(ratio * width)
+    bar = "#" * filled + "-" * (width - filled)
+    msg = (
+        f"[{bar}] {elapsed:5.1f}s/{target_seconds}s "
+        f"run {run_index}/{total_runs} qps={qps_target} file={Path(query_file).name}"
+    )
+    print("\r" + msg[:159], end="", flush=True)
+
+
 def dnsperf_supports_json(dnsperf_bin: str) -> bool:
     try:
         proc = subprocess.run([dnsperf_bin, "-H"], text=True, capture_output=True, check=False)
@@ -278,19 +324,91 @@ def build_command(args: argparse.Namespace, query_file: str, qps_target: int, us
     return cmd
 
 
-def run_step(args: argparse.Namespace, query_file: str, qps_target: int, use_json: bool) -> StepResult:
+def run_step(
+    args: argparse.Namespace,
+    query_file: str,
+    qps_target: int,
+    use_json: bool,
+    run_index: int,
+    total_runs: int,
+) -> StepResult:
     cmd = build_command(args, query_file, qps_target, use_json=use_json)
     started = time.time()
-    proc = subprocess.run(cmd, text=True, capture_output=True)
+    proc = subprocess.Popen(
+        cmd,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        bufsize=1,
+    )
+
+    output_lines: list[str] = []
+    progress_visible = False
+    last_progress_at = 0.0
+    sel = selectors.DefaultSelector()
+
+    stdout = proc.stdout
+    if stdout is None:
+        raise RuntimeError("Failed to capture dnsperf output stream.")
+    sel.register(stdout, selectors.EVENT_READ)
+    stdout_open = True
+
+    try:
+        while stdout_open or proc.poll() is None:
+            events = sel.select(timeout=0.25)
+            if events:
+                for _key, _mask in events:
+                    line = stdout.readline()
+                    if line == "":
+                        stdout_open = False
+                        try:
+                            sel.unregister(stdout)
+                        except Exception:
+                            pass
+                        break
+                    output_lines.append(line)
+                    if args.stream_dnsperf:
+                        if args.show_progress and progress_visible:
+                            clear_progress_line()
+                            progress_visible = False
+                        print(f"dnsperf> {line.rstrip()}")
+            if args.show_progress and proc.poll() is None:
+                now = time.time()
+                if now - last_progress_at >= 0.2:
+                    render_progress_line(
+                        elapsed=(now - started),
+                        target_seconds=args.step_seconds,
+                        run_index=run_index,
+                        total_runs=total_runs,
+                        qps_target=qps_target,
+                        query_file=query_file,
+                    )
+                    progress_visible = True
+                    last_progress_at = now
+        rc = proc.wait()
+    finally:
+        try:
+            sel.close()
+        except Exception:
+            pass
+
+    if stdout_open:
+        remaining = stdout.read()
+        if remaining:
+            output_lines.append(remaining)
     elapsed = time.time() - started
 
-    stats = parse_dnsperf_json(proc.stdout)
+    if args.show_progress and progress_visible:
+        clear_progress_line()
+
+    output_text = "".join(output_lines)
+    stats = parse_dnsperf_json(output_text)
     if stats is None:
-        stats = parse_dnsperf_text(proc.stdout)
+        stats = parse_dnsperf_text(output_text)
     if stats is None:
         raise RuntimeError(
             f"Unable to parse dnsperf output for {query_file} at {qps_target} QPS.\n"
-            f"STDOUT tail:\n{proc.stdout[-1200:]}\n\nSTDERR tail:\n{proc.stderr[-1200:]}"
+            f"OUTPUT tail:\n{output_text[-2400:]}"
         )
 
     sent = int(stats.get("sent", 0))
@@ -317,10 +435,10 @@ def run_step(args: argparse.Namespace, query_file: str, qps_target: int, use_jso
         lat_stddev_ms=ms(float(lat["stddev"])) if lat.get("stddev") is not None else None,
         p50_ms=ms(p50),
         p95_ms=ms(p95),
-        rc=proc.returncode,
+        rc=rc,
         elapsed_s=elapsed,
         command=" ".join(cmd),
-        stderr_tail=(proc.stderr[-800:] if proc.stderr else ""),
+        stderr_tail=output_text[-800:],
     )
 
 
@@ -413,6 +531,8 @@ def main() -> int:
     rng = random.Random(args.seed)
     rows: list[StepResult] = []
     ramp = qps_targets(args.qps_start, args.qps_step, args.qps_max)
+    total_runs = len(ramp) * len(args.files)
+    run_index = 0
 
     print("\nStarting ramp...")
     for qps_target in ramp:
@@ -421,7 +541,15 @@ def main() -> int:
             rng.shuffle(files)
 
         for query_file in files:
-            row = run_step(args, query_file, qps_target, use_json=json_supported)
+            run_index += 1
+            row = run_step(
+                args,
+                query_file,
+                qps_target,
+                use_json=json_supported,
+                run_index=run_index,
+                total_runs=total_runs,
+            )
             rows.append(row)
             print_result(row)
             reason = maybe_stop(args, row)
