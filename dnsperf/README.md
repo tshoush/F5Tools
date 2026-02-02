@@ -25,6 +25,8 @@ Run:
 ```
 
 The script prompts for all major settings and shows defaults. Press Enter to keep defaults, or type a new value.
+It also asks you to choose a test profile (`baseline`, `ramp`, `saturation`, `custom`) with short technical guidance.
+Profile selection is advisory only: defaults are not auto-changed.
 
 During execution you now get:
 

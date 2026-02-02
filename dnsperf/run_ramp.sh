@@ -63,6 +63,40 @@ echo "=== dnsperf Ramp Wrapper ==="
 echo "Press Enter to accept defaults."
 echo
 
+echo "Test profile (advisory only; defaults stay unchanged):"
+echo "  1) baseline   - low/moderate load to verify setup and packet flow."
+echo "  2) ramp       - step QPS upward to find loss/latency breakpoints."
+echo "  3) saturation - aggressive load for capacity ceiling/soak behavior."
+echo "  4) custom     - no opinionated guidance."
+profile_raw="$(prompt_default "Choose profile (1-4 or name)" "2")"
+profile_norm="$(printf "%s" "$profile_raw" | tr '[:upper:]' '[:lower:]')"
+case "$profile_norm" in
+  1|baseline)
+    profile_name="baseline"
+    profile_note="Tip: keep qps-step small and watch loss before tuning high concurrency."
+    ;;
+  2|ramp)
+    profile_name="ramp"
+    profile_note="Tip: use fixed step size and stop thresholds to identify the stable frontier."
+    ;;
+  3|saturation)
+    profile_name="saturation"
+    profile_note="Tip: higher clients/outstanding can expose kernel/F5 bottlenecks quickly."
+    ;;
+  4|custom)
+    profile_name="custom"
+    profile_note="Tip: use your own methodology; all prompts below are fully manual."
+    ;;
+  *)
+    echo "Invalid profile: $profile_raw" >&2
+    exit 1
+    ;;
+esac
+echo "Selected profile: $profile_name"
+echo "$profile_note"
+echo "Defaults are unchanged; override any value in the prompts below."
+echo
+
 DEFAULT_FILES=(
   "$SCRIPT_DIR/sports-leagues-a.txt"
   "$SCRIPT_DIR/news-mainstream-a.txt"
@@ -164,6 +198,7 @@ if [[ "${#extra_args[@]}" -gt 0 ]]; then
 fi
 
 echo
+echo "Profile: $profile_name"
 echo "Command to run:"
 printf '  %q' "${cmd[@]}"
 echo
